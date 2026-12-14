@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LUMEN</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14110d;color:#eee6da;font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:14px}
+h1{font-size:22px;margin:8px 0}
+h2{font-size:15px;margin:18px 0 6px}
+button,select,input{font:inherit;color:inherit;background:#2a241c;border:1px solid #4a4032;border-radius:10px;padding:12px}
+button.main{background:#8a5a12;border-color:#c98a2b;font-weight:700}
+.wide{display:block;width:100%;margin:10px 0}
+#cameraBox{position:relative;width:min(100%,26vh);margin:0 auto;border-radius:10px;overflow:hidden;background:#000}
+video{display:block;width:100%}
+#square{position:absolute;left:30%;top:30%;width:40%;height:40%;border:3px solid #ffc54d}
+.track{height:8px;background:#2a241c;border-radius:4px;overflow:hidden;margin:10px 0}
+#bar{height:100%;width:0;background:#ffc54d}
+ul{list-style:none;padding:0;margin:8px 0}
+#values div{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #3a3226}
+#values b{font-size:22px;text-align:right}
+.warn{color:#ffb454}
+.muted,a{color:#a99c8a;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:8px}
+td,th{border-bottom:1px solid #3a3226;padding:6px 3px;text-align:left}
+svg{display:block;width:100%;max-width:300px;margin:8px auto}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div id="cameraBox" hidden><video id="video" playsinline muted></video><div id="square"></div></div>
+<div id="err" hidden><p class="warn" id="errText"></p><button class="main wide" id="retry" data-t="retry"></button><button class="wide home" data-t="home"></button></div>
+
+<section id="home">
+  <select id="lang"><option value="bg">Български</option><option value="en">English</option><option value="de">Deutsch</option><option value="el">Ελληνικά</option></select>
+  <h1 data-t="title"></h1>
+  <p data-t="intro"></p>
+  <button class="main wide" id="start" data-t="start"></button>
+  <div id="homeList"></div>
+  <p><a href="index.html" data-t="expert"></a></p>
+</section>
+
+<section id="prepare" hidden>
+  <h1 data-t="s1"></h1>
+  <svg viewBox="0 0 240 170" fill="none" stroke="#eee6da" stroke-width="3" stroke-linejoin="round">
+    <path d="M60 10v22M38 52l10-20h24l10 20z"/>
+    <path d="M42 62l-12 62M60 62v62M78 62l12 62" stroke="#ffc54d" stroke-dasharray="6 6"/>
+    <path d="M14 150l20-20h84l-20 20z" fill="#eee6da"/>
+    <rect x="145" y="62" width="54" height="24" rx="4" transform="rotate(30 172 74)"/>
+    <path d="M160 92l-60 45" stroke="#4d8dff" stroke-dasharray="6 6"/>
+    <path d="M185 100v40M180 100h10M180 140h10"/>
+    <text x="194" y="125" fill="#eee6da" stroke="none" font-size="12">20–30</text>
+  </svg>
+  <ol><li data-t="s1a"></li><li data-t="s1b"></li><li data-t="s1c"></li></ol>
+  <button class="main wide" id="ready" data-t="ready"></button>
+  <button class="wide home" data-t="home"></button>
+</section>
+
+<section id="live" hidden>
+  <h1 id="stepTitle"></h1>
+  <p id="stepSub"></p>
+  <div class="track"><div id="bar"></div></div>
+  <ul id="checks"></ul>
+  <button class="main wide" id="action" hidden></button>
+  <select id="cams" class="wide"></select>
+  <button class="wide home" data-t="home"></button>
+</section>
+
+<section id="result" hidden>
+  <h1 data-t="res"></h1>
+  <div id="values"></div>
+  <p class="warn" id="warns"></p>
+  <input id="name" class="wide">
+  <button class="main wide" id="save" data-t="save"></button>
+  <button class="wide" id="next" data-t="next"></button>
+  <button class="wide home" data-t="home"></button>
+  <div id="resultList"></div>
+  <p class="muted" data-t="note"></p>
+</section>
+</main>
+<script src="i18n.js"></script>
+<script src="guide.js"></script>
+</body>
+</html>
