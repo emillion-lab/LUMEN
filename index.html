@@ -14,16 +14,27 @@ button,select,input[type=text]{font:inherit;color:inherit;background:#2a241c;bor
 button.on{background:#8a5a12;border-color:#c98a2b}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .row>*{flex:1}
-.view{position:relative;background:#000;border-radius:10px;overflow:hidden}
-video{display:block;width:100%}
+header{position:sticky;top:0;z-index:5;background:#14110d;padding:6px 0;border-bottom:1px solid #3a3226}
+.top{display:flex;gap:8px;align-items:flex-start}
+header.big{position:static}
+header.big .top{flex-wrap:wrap}
+header.big #panel{flex-basis:100%}
+.view{position:relative;background:#000;border-radius:8px;overflow:hidden;flex:none;width:130px;height:190px}
+video{display:block;width:100%;height:100%;object-fit:cover}
 #overlay{position:absolute;inset:0;width:100%;height:100%}
+#panel{flex:1;min-width:0;font-variant-numeric:tabular-nums}
+#hero{font-size:30px;font-weight:700;line-height:1.1}
+#grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1px 8px;font-size:12.5px;margin-top:2px}
+#grid div{white-space:nowrap;display:flex;justify-content:space-between;border-bottom:1px solid #2a241c}
+#grid span{color:#a99c8a}
+#warns{height:34px;overflow:hidden;font-size:12px;line-height:17px;margin-top:4px}
+.tools button{padding:6px 4px;font-size:13px}
+.tools{margin:4px 0 0}
 label{display:block;margin:8px 0}
 input[type=range]{width:100%}
 .muted{color:#a99c8a;font-size:13px}
 .warn{color:#ffb454}
-#result{background:#201b15;border-radius:10px;padding:12px;margin:8px 0;min-height:60px}
-.big{font-size:26px;font-weight:700}
-#plot{width:100%;height:180px;background:#0c0a08;border-radius:10px;display:none}
+#plot{width:100%;height:90px;background:#0c0a08;border-radius:8px;display:none;margin-top:4px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 td,th{border-bottom:1px solid #3a3226;padding:5px 3px;text-align:left;vertical-align:top}
 [hidden]{display:none!important}
@@ -33,7 +44,18 @@ td,th{border-bottom:1px solid #3a3226;padding:5px 3px;text-align:left;vertical-a
 <main>
 <h1>LUMEN — тест на лампи</h1>
 <div class="row"><button id="start">Пусни камерата</button><select id="cams" hidden></select></div>
-<div class="view"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+<header>
+  <div class="top">
+    <div class="view"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <div id="panel"><div id="hero">—</div><div id="grid"></div></div>
+  </div>
+  <div id="warns" class="warn"></div>
+  <canvas id="plot" width="640" height="200"></canvas>
+  <div class="row tools">
+    <button id="freeze">Замрази</button><button id="size">Увеличи</button>
+    <button id="rotate" hidden>Завърти</button><button id="hold" hidden>Задръж</button>
+  </div>
+</header>
 
 <h2>Заключване</h2>
 <div class="row"><button id="lock" disabled>Заключи експозиция, ISO и бяло</button></div>
@@ -44,12 +66,8 @@ td,th{border-bottom:1px solid #3a3226;padding:5px 3px;text-align:left;vertical-a
 <div class="row" id="modes">
   <button data-mode="paper" class="on">Бял лист</button>
   <button data-mode="cd">Спектър (CD)</button>
-  <button data-mode="flicker">Трептене</button>
 </div>
 <div id="help" class="muted"></div>
-<div class="row" id="cdTools" hidden><button id="rotate">Завърти лентата</button><button id="hold">Задръж за сравнение</button></div>
-<div id="result">—</div>
-<canvas id="plot" width="640" height="220"></canvas>
 <div class="row"><input type="text" id="name" placeholder="Коя лампа? (кухня 2700K)"><button id="save" disabled>Запиши</button></div>
 <div id="records"></div>
 <p class="muted">Резултатите са за сравнение между лампи при еднакви заключени настройки, еднакво разстояние и без друга светлина. Телефонът не е спектрометър: не мери инфрачервено, нито вреда за здравето.</p>
@@ -62,9 +80,10 @@ const work=document.createElement('canvas'),wctx=work.getContext('2d',{willReadF
 const LIN=Array.from({length:256},(_,v)=>{const s=v/255;return s<=0.04045?s/12.92:Math.pow((s+0.055)/1.055,2.4)});
 const HELP={
  paper:'Сложи бял лист под лампата и напълни жълтия квадрат с него. Без сянка от телефона.',
- cd:'Насочи към CD/DVD, в който се вижда дъгата от лампата. Дъгата трябва да пресича жълтата лента. Докосни картината, за да я преместиш.',
- flicker:'Заключи и избери скорост 1/1000 или по-кратка. Подпри телефона и гледай равна бяла стена, осветена само от тази лампа. Движение в кадъра или треперене дават фалшиви ивици.'
+ cd:'Насочи към CD/DVD, в който се вижда дъгата от лампата. Дъгата трябва да пресича жълтата лента. Докосни картината, за да я преместиш.'
 };
+const small=document.createElement('canvas'),sctx=small.getContext('2d',{willReadFrequently:true});
+let hist=[],beat=0,frozen=false,big=false;
 let stream=null,track=null,caps={},locked=false,mode='paper',want={};
 let last=null,cdPos=0.5,cdVertical=false,held=null,curve=null,frames=[];
 
@@ -103,7 +122,7 @@ function modulation(list){
 /* ---------- камера ---------- */
 async function startCamera(deviceId){
   if(stream)stream.getTracks().forEach(t=>t.stop());
-  locked=false;want={};frames=[];last=null;held=null;
+  locked=false;want={};frames=[];hist=[];last=null;held=null;
   const v={width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}};
   if(deviceId)v.deviceId={exact:deviceId};else v.facingMode={ideal:'environment'};
   try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});}
@@ -156,7 +175,7 @@ async function applyWant(){
   try{await track.applyConstraints({advanced:adv});}
   catch(e){$('caps').textContent='Камерата отказа настройката: '+e.name;return;}
   await new Promise(r=>setTimeout(r,250));
-  frames=[];showCaps();
+  frames=[];hist=[];showCaps();
 }
 async function setLock(on){
   if(!track)return;
@@ -202,44 +221,70 @@ function renderControls(){$('lock').disabled=false;$('save').disabled=false;lock
   $('lock').classList.remove('on');$('lock').textContent='Заключи експозиция, ISO и бяло';showCaps();}
 
 /* ---------- цикъл ---------- */
+function fitView(){
+  const ar=video.videoWidth/video.videoHeight||0.7,box=document.querySelector('.view');
+  const maxW=big?document.querySelector('header').clientWidth:120,maxH=big?340:190;
+  const w=Math.min(maxW,maxH*ar);
+  box.style.width=Math.round(w)+'px';box.style.height=Math.round(w/ar)+'px';
+}
 function drawOverlay(){
-  const w=overlay.width=video.clientWidth,h=overlay.height=video.clientHeight,c=overlay.getContext('2d');
+  const w=overlay.width=overlay.clientWidth,h=overlay.height=overlay.clientHeight,c=overlay.getContext('2d');
   c.strokeStyle='#ffc54d';c.lineWidth=2;
   if(mode==='paper')c.strokeRect(w*0.3,h*0.3,w*0.4,h*0.4);
-  if(mode==='cd'){
-    if(cdVertical)c.strokeRect(w*cdPos-w*0.04,0,w*0.08,h);else c.strokeRect(0,h*cdPos-h*0.04,w,h*0.08);
-  }
+  else if(cdVertical)c.strokeRect(w*cdPos-w*0.04,0,w*0.08,h);
+  else c.strokeRect(0,h*cdPos-h*0.04,w,h*0.08);
 }
 function tick(){
   if(!track||!video.videoWidth)return;
-  const w=work.width=320,h=work.height=Math.round(320*video.videoHeight/video.videoWidth);
-  wctx.drawImage(video,0,0,w,h);drawOverlay();
-  const res=$('result');
-  if(mode==='paper'){
-    const s=paperStats(wctx.getImageData(w*0.3,h*0.3,w*0.4,h*0.4).data);last=s;
-    res.innerHTML='<span class="big">Син дял: '+(s.b*100).toFixed(1)+'%</span><br>R '+(s.r*100).toFixed(1)+'% · G '+(s.g*100).toFixed(1)+'% · яркост '+Math.round(s.y)+'/255'+quality(s);
-  }else if(mode==='cd'){
-    drawSpectrum(w,h);
-  }else{
-    frames.push(profiles(wctx.getImageData(0,0,w,h).data,w,h));
-    if(frames.length>45)frames.shift();
-    if(frames.length<45){res.textContent='Събирам кадри… '+frames.length+'/45';last=null;return;}
-    const m=Math.max(modulation(frames.map(f=>f.rows)),modulation(frames.map(f=>f.cols)));
-    last={flicker:m};
-    const verdict=m<0.02?'не се виждат движещи се ивици':m<0.08?'слаби ивици':'ясно трептене';
-    const t=track.getSettings();
-    const fast=locked&&t.exposureTime&&t.exposureTime<=10;
-    res.innerHTML='<span class="big">Ивици: '+(m*100).toFixed(1)+'%</span><br>'+verdict+' (груба скала)'+
-      (fast?'':'<br><span class="warn">Без заключена скорост 1/1000 или по-кратка трептенето може да остане скрито.</span>')+
-      '<br><span class="muted">Ниска стойност не доказва, че лампата не трепти.</span>';
-  }
+  fitView();drawOverlay();
+  if(frozen)return;
+  const ar=video.videoHeight/video.videoWidth;
+  const w=work.width=320,h=work.height=Math.round(320*ar);
+  wctx.drawImage(video,0,0,w,h);
+  let data;
+  if(mode==='paper')data=wctx.getImageData(w*0.3,h*0.3,w*0.4,h*0.4).data;
+  else data=drawSpectrum(w,h);
+  hist.push(paperStats(data));if(hist.length>15)hist.shift();
+  const sw=small.width=160,sh=small.height=Math.round(160*ar);
+  sctx.drawImage(video,0,0,sw,sh);
+  frames.push(profiles(sctx.getImageData(0,0,sw,sh).data,sw,sh));
+  if(frames.length>45)frames.shift();
+  if(beat++%3===0)readout();
 }
-function quality(s){
-  let h='';
-  if(s.clip>0.02)h+='<br><span class="warn">Пресветено — намали ISO или скъси скоростта.</span>';
-  else if(s.y<40)h+='<br><span class="warn">Твърде тъмно — вдигни ISO или удължи скоростта.</span>';
-  if(!fullyLocked())h+='<br><span class="warn">Не е напълно заключено.</span>';
-  return h;
+function currentSet(){
+  if(!fullyLocked())return'незаключено';
+  const t=track.getSettings();
+  return'ISO '+Math.round(t.iso)+', 1/'+Math.round(10000/t.exposureTime)+', '+Math.round(t.colorTemperature||0)+'K';
+}
+function readout(){
+  const s={};for(const k of['r','g','b','y','clip'])s[k]=hist.reduce((a,x)=>a+x[k],0)/hist.length;
+  s.br=s.r>0.001?s.b/s.r:null;
+  s.fl=frames.length<45?null:Math.max(modulation(frames.map(f=>f.rows)),modulation(frames.map(f=>f.cols)));
+  last=s;
+  const t=track.getSettings(),pc=v=>(v*100).toFixed(1)+'%',dash=(v,f)=>v?f(v):'—';
+  $('hero').textContent='Син '+pc(s.b);
+  const kind=mode==='cd'?'CD':'лист',set=currentSet();
+  const ref=set==='незаключено'?null:records.find(r=>r.set===set&&r.kind===kind&&r.b>0);
+  const cells=[
+    ['Черв.',pc(s.r)],['Зел.',pc(s.g)],
+    ['С/Ч',s.br===null?'—':s.br.toFixed(2)],['Ярк.',Math.round(s.y)],
+    ['Пресв.',pc(s.clip)],['Ивици',s.fl===null?frames.length+'/45':pc(s.fl)],
+    ['ISO',dash(t.iso,v=>Math.round(v))],['Скор.',dash(t.exposureTime,v=>'1/'+Math.round(10000/v))],
+    ['Бяло',dash(t.colorTemperature,v=>Math.round(v)+'K')],['FPS',dash(t.frameRate,v=>Math.round(v))],
+    ['Разм.',video.videoWidth+'×'+video.videoHeight],['Спр.1-ва',ref?(s.b*100/ref.b).toFixed(2)+'×':'—']
+  ];
+  if(mode==='cd'&&curve){
+    const peak=a=>a.reduce((m,v,i)=>v>a[m]?i:m,0),r=Math.max(...curve[0]),bi=peak(curve[2]);
+    cells.push(['Връх С/Ч',r>0.001?(curve[2][bi]/r).toFixed(2):'—'],['Син връх',Math.round(bi/(curve[2].length-1)*100)+'%']);
+  }
+  $('grid').innerHTML=cells.map(([k,v])=>'<div><span>'+k+'</span><b>'+v+'</b></div>').join('');
+  const warns=[];
+  if(!fullyLocked())warns.push('Не е напълно заключено.');
+  if(s.clip>0.02)warns.push('Пресветено: намали ISO/скорост.');
+  else if(s.y<40&&mode==='paper')warns.push('Твърде тъмно.');
+  if(!(t.exposureTime&&t.exposureTime<=10&&locked))warns.push('За трептене: 1/1000.');
+  else if(s.fl!==null)warns.push(s.fl<0.02?'Не се виждат движещи се ивици.':s.fl<0.08?'Слаби ивици (груба скала).':'Ясно трептене (груба скала).');
+  $('warns').textContent=warns.join(' ');
 }
 function drawSpectrum(w,h){
   const bw=cdVertical?Math.max(1,Math.round(w*0.08)):w,bh=cdVertical?h:Math.max(1,Math.round(h*0.08));
@@ -250,7 +295,6 @@ function drawSpectrum(w,h){
     const i=(y*bw+x)*4,k=cdVertical?y:x;
     for(let ch=0;ch<3;ch++)curve[ch][k]+=LIN[d[i+ch]]/across;
   }
-  const s=paperStats(d);last=s;
   const c=plot.getContext('2d'),W=plot.width,H=plot.height;
   const max=Math.max(0.05,...curve.map(a=>Math.max(...a)),...(held?held.map(a=>Math.max(...a)):[]));
   c.clearRect(0,0,W,H);
@@ -259,9 +303,7 @@ function drawSpectrum(w,h){
   const cols=['#ff5a4d','#55d66b','#4d8dff'];
   if(held)held.forEach((a,i)=>line(a,cols[i],[5,5]));
   curve.forEach((a,i)=>line(a,cols[i],[]));
-  $('result').innerHTML='Плътни линии: сега. Пунктир: задържаното. Гледай колко висок е синият връх спрямо червения.'+
-    (s.clip>0.02?'<br><span class="warn">Пресветено — намали ISO или скъси скоростта.</span>':'')+
-    (fullyLocked()?'':'<br><span class="warn">Не е напълно заключено.</span>');
+  return d;
 }
 
 /* ---------- записи ---------- */
@@ -270,40 +312,43 @@ try{records=JSON.parse(localStorage.getItem('lumen')||'[]')}catch(e){}
 const persist=()=>{try{localStorage.setItem('lumen',JSON.stringify(records))}catch(e){}};
 function saveRecord(){
   if(!last||!track)return;
-  const t=track.getSettings();
-  const set=fullyLocked()?'ISO '+Math.round(t.iso)+', 1/'+Math.round(10000/t.exposureTime)+', '+Math.round(t.colorTemperature||0)+'K':'незаключено';
-  const val=mode==='flicker'?'ивици '+(last.flicker*100).toFixed(1)+'%':'син '+(last.b*100).toFixed(1)+'%';
-  records.push({name:$('name').value.trim()||'лампа '+(records.length+1),kind:{paper:'лист',cd:'CD',flicker:'трептене'}[mode],val,set});
+  records.push({name:$('name').value.trim()||'лампа '+(records.length+1),kind:mode==='cd'?'CD':'лист',
+    b:+(last.b*100).toFixed(1),br:last.br===null?null:+last.br.toFixed(2),y:Math.round(last.y),
+    fl:last.fl===null?null:+(last.fl*100).toFixed(1),set:currentSet()});
   persist();renderRecords();
 }
 function renderRecords(){
   const box=$('records');box.innerHTML='';if(!records.length)return;
-  const t=document.createElement('table');
-  [['Лампа','Резултат','Настройки'],...records.map(r=>[r.name,r.val+' ('+r.kind+')',r.set])].forEach((row,i)=>{
-    const tr=t.insertRow();row.forEach(v=>{const c=document.createElement(i?'td':'th');c.textContent=v;tr.append(c);});
+  const t=document.createElement('table'),n=v=>v===null||v===undefined?'—':v;
+  [['Лампа','Син %','С/Ч','Ярк.','Ивици %'],
+   ...records.map(r=>[r.name+'\n'+r.kind+' · '+r.set,r.val||n(r.b),n(r.br),n(r.y),n(r.fl)])].forEach((row,i)=>{
+    const tr=t.insertRow();row.forEach(v=>{const c=document.createElement(i?'td':'th');c.textContent=v;c.style.whiteSpace='pre-line';tr.append(c);});
   });
-  const b=document.createElement('button');b.textContent='Изчисти записите';
-  b.onclick=()=>{records=[];persist();renderRecords();};
-  box.append(t,b);
-  if(new Set(records.filter(r=>r.kind!=='трептене').map(r=>r.set)).size>1){
-    const p=document.createElement('p');p.className='warn';p.textContent='Записите са с различни настройки — не ги сравнявай директно.';box.append(p);
+  const tools=document.createElement('div');tools.className='row';
+  [['Изтрий последния',()=>records.pop()],['Изчисти всички',()=>{records=[]}]].forEach(([txt,fn])=>{
+    const b=document.createElement('button');b.textContent=txt;b.onclick=()=>{fn();persist();renderRecords();};tools.append(b);
+  });
+  box.append(t,tools);
+  if(new Set(records.map(r=>r.set)).size>1){
+    const p=document.createElement('p');p.className='warn';p.textContent='Има записи с различни настройки — не ги сравнявай директно.';box.append(p);
   }
 }
 
 /* ---------- събития ---------- */
 function setMode(m){
-  mode=m;frames=[];last=null;
+  mode=m;hist=[];
   document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
-  $('help').textContent=HELP[m];$('cdTools').hidden=m!=='cd';plot.style.display=m==='cd'?'block':'none';
-  $('result').textContent='—';
+  $('help').textContent=HELP[m];$('rotate').hidden=$('hold').hidden=m!=='cd';plot.style.display=m==='cd'?'block':'none';
 }
 $('start').onclick=()=>startCamera();
 $('cams').onchange=e=>startCamera(e.target.value);
 $('lock').onclick=()=>setLock(!locked);
 $('modes').onclick=e=>{if(e.target.dataset.mode)setMode(e.target.dataset.mode)};
-$('rotate').onclick=()=>{cdVertical=!cdVertical;held=null};
+$('rotate').onclick=()=>{cdVertical=!cdVertical;held=null;hist=[]};
 $('hold').onclick=()=>{held=curve?curve.map(a=>Float64Array.from(a)):null};
 $('save').onclick=saveRecord;
+$('freeze').onclick=()=>{frozen=!frozen;frames=[];hist=[];$('freeze').classList.toggle('on',frozen);$('freeze').textContent=frozen?'Продължи':'Замрази';};
+$('size').onclick=()=>{big=!big;document.querySelector('header').classList.toggle('big',big);$('size').textContent=big?'Намали':'Увеличи';};
 overlay.onclick=e=>{const r=overlay.getBoundingClientRect();
   cdPos=Math.min(0.95,Math.max(0.05,cdVertical?(e.clientX-r.left)/r.width:(e.clientY-r.top)/r.height));};
 setMode('paper');renderRecords();
