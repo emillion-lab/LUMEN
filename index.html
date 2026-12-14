@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LUMEN — тест на лампи с камерата</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14110d;color:#eee6da;font:15px/1.4 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:12px}
+h1{font-size:18px;margin:4px 0 10px}
+h2{font-size:15px;margin:16px 0 6px}
+button,select,input[type=text]{font:inherit;color:inherit;background:#2a241c;border:1px solid #4a4032;border-radius:8px;padding:10px 12px}
+button.on{background:#8a5a12;border-color:#c98a2b}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row>*{flex:1}
+.view{position:relative;background:#000;border-radius:10px;overflow:hidden}
+video{display:block;width:100%}
+#overlay{position:absolute;inset:0;width:100%;height:100%}
+label{display:block;margin:8px 0}
+input[type=range]{width:100%}
+.muted{color:#a99c8a;font-size:13px}
+.warn{color:#ffb454}
+#result{background:#201b15;border-radius:10px;padding:12px;margin:8px 0;min-height:60px}
+.big{font-size:26px;font-weight:700}
+#plot{width:100%;height:180px;background:#0c0a08;border-radius:10px;display:none}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-bottom:1px solid #3a3226;padding:5px 3px;text-align:left;vertical-align:top}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>LUMEN — тест на лампи</h1>
+<div class="row"><button id="start">Пусни камерата</button><select id="cams" hidden></select></div>
+<div class="view"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+
+<h2>Заключване</h2>
+<div class="row"><button id="lock" disabled>Заключи експозиция, ISO и бяло</button></div>
+<div id="caps" class="muted">Пусни камерата, за да видиш какво поддържа телефонът.</div>
+<div id="sliders"></div>
+
+<h2>Измерване</h2>
+<div class="row" id="modes">
+  <button data-mode="paper" class="on">Бял лист</button>
+  <button data-mode="cd">Спектър (CD)</button>
+  <button data-mode="flicker">Трептене</button>
+</div>
+<div id="help" class="muted"></div>
+<div class="row" id="cdTools" hidden><button id="rotate">Завърти лентата</button><button id="hold">Задръж за сравнение</button></div>
+<div id="result">—</div>
+<canvas id="plot" width="640" height="220"></canvas>
+<div class="row"><input type="text" id="name" placeholder="Коя лампа? (кухня 2700K)"><button id="save" disabled>Запиши</button></div>
+<div id="records"></div>
+<p class="muted">Резултатите са за сравнение между лампи при еднакви заключени настройки, еднакво разстояние и без друга светлина. Телефонът не е спектрометър: не мери инфрачервено, нито вреда за здравето.</p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const video=$('video'),overlay=$('overlay'),plot=$('plot');
+const work=document.createElement('canvas'),wctx=work.getContext('2d',{willReadFrequently:true});
+const LIN=Array.from({length:256},(_,v)=>{const s=v/255;return s<=0.04045?s/12.92:Math.pow((s+0.055)/1.055,2.4)});
+const HELP={
+ paper:'Сложи бял лист под лампата и напълни жълтия квадрат с него. Без сянка от телефона.',
+ cd:'Насочи към CD/DVD, в който се вижда дъгата от лампата. Дъгата трябва да пресича жълтата лента. Докосни картината, за да я преместиш.',
+ flicker:'Заключи и избери скорост 1/1000 или по-кратка. Подпри телефона и гледай равна бяла стена, осветена само от тази лампа. Движение в кадъра или треперене дават фалшиви ивици.'
+};
+let stream=null,track=null,caps={},locked=false,mode='paper',want={};
+let last=null,cdPos=0.5,cdVertical=false,held=null,curve=null,frames=[];
+
+/* ---------- анализ ---------- */
+function paperStats(d){
+  let r=0,g=0,b=0,clip=0,y=0;const n=d.length/4;
+  for(let i=0;i<d.length;i+=4){
+    const R=LIN[d[i]],G=LIN[d[i+1]],B=LIN[d[i+2]];
+    r+=R;g+=G;b+=B;y+=0.2126*d[i]+0.7152*d[i+1]+0.0722*d[i+2];
+    if(d[i]>=250||d[i+1]>=250||d[i+2]>=250)clip++;
+  }
+  const s=r+g+b||1;
+  return{r:r/s,g:g/s,b:b/s,y:y/n,clip:clip/n};
+}
+function profiles(d,w,h){
+  const rows=new Float64Array(h),cols=new Float64Array(w);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=(y*w+x)*4,l=0.2126*LIN[d[i]]+0.7152*LIN[d[i+1]]+0.0722*LIN[d[i+2]];
+    rows[y]+=l/w;cols[x]+=l/h;
+  }
+  return{rows,cols};
+}
+/* Дели всеки кадър на средния: остават само ивиците, които се движат. */
+function modulation(list){
+  const n=list[0].length,base=new Float64Array(n);
+  list.forEach(p=>p.forEach((v,i)=>base[i]+=v/list.length));
+  const per=list.map(p=>{
+    const q=Array.from(p,(v,i)=>v/(base[i]||1e-6));
+    const mean=q.reduce((a,b)=>a+b,0)/n;
+    const s=q.map(v=>v/(mean||1)).sort((a,b)=>a-b);
+    return (s[Math.floor(n*0.95)]-s[Math.floor(n*0.05)])/2;
+  }).sort((a,b)=>a-b);
+  return per[Math.floor(per.length/2)];
+}
+
+/* ---------- камера ---------- */
+async function startCamera(deviceId){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  locked=false;want={};frames=[];last=null;held=null;
+  const v={width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}};
+  if(deviceId)v.deviceId={exact:deviceId};else v.facingMode={ideal:'environment'};
+  try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});}
+  catch(e){$('caps').textContent='Камерата не тръгна: '+e.name+'. Разреши достъпа и отвори страницата в Chrome.';return;}
+  track=stream.getVideoTracks()[0];video.srcObject=stream;await video.play();
+  await new Promise(r=>setTimeout(r,800)); // Android пълни capabilities със закъснение
+  caps=track.getCapabilities?track.getCapabilities():{};
+  const list=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+  const sel=$('cams');sel.innerHTML='';
+  list.forEach((d,i)=>{const o=new Option(d.label||('Камера '+(i+1)),d.deviceId);o.selected=d.deviceId===track.getSettings().deviceId;sel.add(o);});
+  sel.hidden=list.length<2;
+  $('start').textContent='Рестартирай';
+  renderControls();
+}
+const manual=k=>Array.isArray(caps[k])&&caps[k].includes('manual');
+function support(){return{
+  'експозиция':manual('exposureMode'),
+  'ISO':manual('exposureMode')&&!!caps.iso,
+  'скорост':manual('exposureMode')&&!!caps.exposureTime,
+  'баланс на бялото':manual('whiteBalanceMode')
+};}
+const fullyLocked=()=>locked&&Object.values(support()).every(Boolean);
+function showCaps(){
+  const s=support(),t=track.getSettings();
+  let h=Object.entries(s).map(([k,v])=>(v?'✅ ':'❌ ')+k).join(' · ');
+  if(!s['ISO']||!s['скорост']||!s['баланс на бялото'])h+='<br><span class="warn">Не всичко се заключва на тази камера, сравненията са ненадеждни. Пробвай друга камера от списъка или Chrome на Android.</span>';
+  if(locked){
+    const real=[];
+    if(t.iso)real.push('ISO '+Math.round(t.iso));
+    if(t.exposureTime)real.push('1/'+Math.round(10000/t.exposureTime)+' s');
+    if(t.colorTemperature)real.push(Math.round(t.colorTemperature)+' K');
+    h+='<br>Реално зададено от камерата: '+(real.join(', ')||'камерата не съобщава стойности');
+  }
+  $('caps').innerHTML=h;
+}
+async function applyWant(){
+  const exp={},wb={};
+  if(manual('exposureMode')){
+    exp.exposureMode='manual';
+    if(caps.exposureTime)exp.exposureTime=want.exposureTime;
+    if(caps.iso)exp.iso=want.iso;
+  }
+  if(manual('whiteBalanceMode')){
+    wb.whiteBalanceMode='manual';
+    if(caps.colorTemperature)wb.colorTemperature=want.colorTemperature;
+  }
+  const adv=[exp,wb].filter(o=>Object.keys(o).length);
+  if(manual('focusMode'))adv.push({focusMode:'manual'});
+  if(caps.exposureCompensation&&!manual('exposureMode'))adv.push({exposureCompensation:want.exposureCompensation});
+  try{await track.applyConstraints({advanced:adv});}
+  catch(e){$('caps').textContent='Камерата отказа настройката: '+e.name;return;}
+  await new Promise(r=>setTimeout(r,250));
+  frames=[];showCaps();
+}
+async function setLock(on){
+  if(!track)return;
+  if(on){
+    const t=track.getSettings(),clamp=(v,c)=>Math.min(c.max,Math.max(c.min,v));
+    want={};
+    if(caps.iso)want.iso=clamp(t.iso||caps.iso.min,caps.iso);
+    if(caps.exposureTime)want.exposureTime=clamp(t.exposureTime||100,caps.exposureTime);
+    if(caps.colorTemperature)want.colorTemperature=clamp(5000,caps.colorTemperature);
+    if(caps.exposureCompensation)want.exposureCompensation=clamp(t.exposureCompensation||0,caps.exposureCompensation);
+    locked=true;await applyWant();
+  }else{
+    locked=false;frames=[];
+    const adv=[];
+    for(const k of['exposureMode','whiteBalanceMode','focusMode'])
+      if(Array.isArray(caps[k])&&caps[k].includes('continuous'))adv.push({[k]:'continuous'});
+    try{await track.applyConstraints({advanced:adv});}catch(e){}
+    showCaps();
+  }
+  renderSliders();
+  $('lock').classList.toggle('on',locked);
+  $('lock').textContent=locked?'Заключено — натисни за отключване':'Заключи експозиция, ISO и бяло';
+}
+function renderSliders(){
+  const box=$('sliders');box.innerHTML='';if(!locked)return;
+  const add=(key,title,fmt,log)=>{
+    const c=caps[key];if(!c||want[key]===undefined)return;
+    const l=document.createElement('label'),span=document.createElement('span'),i=document.createElement('input');
+    const lo=log?Math.log(Math.max(c.min,0.1)):c.min,hi=log?Math.log(c.max):c.max;
+    i.type='range';i.min=lo;i.max=hi;i.step=log?(hi-lo)/500:(c.step||1);
+    i.value=log?Math.log(want[key]):want[key];
+    const val=()=>log?Math.min(c.max,Math.max(c.min,Math.exp(+i.value))):+i.value;
+    const txt=()=>span.textContent=title+': '+fmt(val());
+    i.oninput=txt;i.onchange=()=>{want[key]=val();applyWant();};
+    txt();l.append(span,i);box.append(l);
+  };
+  add('iso','ISO',v=>Math.round(v));
+  add('exposureTime','Скорост',v=>'1/'+Math.round(10000/v)+' s',true);
+  add('colorTemperature','Баланс на бялото (еднакъв за всички лампи)',v=>Math.round(v)+' K');
+  if(!manual('exposureMode'))add('exposureCompensation','Компенсация',v=>v.toFixed(1));
+}
+function renderControls(){$('lock').disabled=false;$('save').disabled=false;locked=false;renderSliders();
+  $('lock').classList.remove('on');$('lock').textContent='Заключи експозиция, ISO и бяло';showCaps();}
+
+/* ---------- цикъл ---------- */
+function drawOverlay(){
+  const w=overlay.width=video.clientWidth,h=overlay.height=video.clientHeight,c=overlay.getContext('2d');
+  c.strokeStyle='#ffc54d';c.lineWidth=2;
+  if(mode==='paper')c.strokeRect(w*0.3,h*0.3,w*0.4,h*0.4);
+  if(mode==='cd'){
+    if(cdVertical)c.strokeRect(w*cdPos-w*0.04,0,w*0.08,h);else c.strokeRect(0,h*cdPos-h*0.04,w,h*0.08);
+  }
+}
+function tick(){
+  if(!track||!video.videoWidth)return;
+  const w=work.width=320,h=work.height=Math.round(320*video.videoHeight/video.videoWidth);
+  wctx.drawImage(video,0,0,w,h);drawOverlay();
+  const res=$('result');
+  if(mode==='paper'){
+    const s=paperStats(wctx.getImageData(w*0.3,h*0.3,w*0.4,h*0.4).data);last=s;
+    res.innerHTML='<span class="big">Син дял: '+(s.b*100).toFixed(1)+'%</span><br>R '+(s.r*100).toFixed(1)+'% · G '+(s.g*100).toFixed(1)+'% · яркост '+Math.round(s.y)+'/255'+quality(s);
+  }else if(mode==='cd'){
+    drawSpectrum(w,h);
+  }else{
+    frames.push(profiles(wctx.getImageData(0,0,w,h).data,w,h));
+    if(frames.length>45)frames.shift();
+    if(frames.length<45){res.textContent='Събирам кадри… '+frames.length+'/45';last=null;return;}
+    const m=Math.max(modulation(frames.map(f=>f.rows)),modulation(frames.map(f=>f.cols)));
+    last={flicker:m};
+    const verdict=m<0.02?'не се виждат движещи се ивици':m<0.08?'слаби ивици':'ясно трептене';
+    const t=track.getSettings();
+    const fast=locked&&t.exposureTime&&t.exposureTime<=10;
+    res.innerHTML='<span class="big">Ивици: '+(m*100).toFixed(1)+'%</span><br>'+verdict+' (груба скала)'+
+      (fast?'':'<br><span class="warn">Без заключена скорост 1/1000 или по-кратка трептенето може да остане скрито.</span>')+
+      '<br><span class="muted">Ниска стойност не доказва, че лампата не трепти.</span>';
+  }
+}
+function quality(s){
+  let h='';
+  if(s.clip>0.02)h+='<br><span class="warn">Пресветено — намали ISO или скъси скоростта.</span>';
+  else if(s.y<40)h+='<br><span class="warn">Твърде тъмно — вдигни ISO или удължи скоростта.</span>';
+  if(!fullyLocked())h+='<br><span class="warn">Не е напълно заключено.</span>';
+  return h;
+}
+function drawSpectrum(w,h){
+  const bw=cdVertical?Math.max(1,Math.round(w*0.08)):w,bh=cdVertical?h:Math.max(1,Math.round(h*0.08));
+  const x0=cdVertical?Math.round(w*cdPos-bw/2):0,y0=cdVertical?0:Math.round(h*cdPos-bh/2);
+  const d=wctx.getImageData(x0,y0,bw,bh).data,n=cdVertical?bh:bw,across=cdVertical?bw:bh;
+  curve=[0,1,2].map(()=>new Float64Array(n));
+  for(let y=0;y<bh;y++)for(let x=0;x<bw;x++){
+    const i=(y*bw+x)*4,k=cdVertical?y:x;
+    for(let ch=0;ch<3;ch++)curve[ch][k]+=LIN[d[i+ch]]/across;
+  }
+  const s=paperStats(d);last=s;
+  const c=plot.getContext('2d'),W=plot.width,H=plot.height;
+  const max=Math.max(0.05,...curve.map(a=>Math.max(...a)),...(held?held.map(a=>Math.max(...a)):[]));
+  c.clearRect(0,0,W,H);
+  const line=(a,col,dash)=>{c.beginPath();c.setLineDash(dash);c.strokeStyle=col;c.lineWidth=2;
+    a.forEach((v,i)=>{const x=i/(a.length-1)*W,y=H-4-v/max*(H-8);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();};
+  const cols=['#ff5a4d','#55d66b','#4d8dff'];
+  if(held)held.forEach((a,i)=>line(a,cols[i],[5,5]));
+  curve.forEach((a,i)=>line(a,cols[i],[]));
+  $('result').innerHTML='Плътни линии: сега. Пунктир: задържаното. Гледай колко висок е синият връх спрямо червения.'+
+    (s.clip>0.02?'<br><span class="warn">Пресветено — намали ISO или скъси скоростта.</span>':'')+
+    (fullyLocked()?'':'<br><span class="warn">Не е напълно заключено.</span>');
+}
+
+/* ---------- записи ---------- */
+let records=[];
+try{records=JSON.parse(localStorage.getItem('lumen')||'[]')}catch(e){}
+const persist=()=>{try{localStorage.setItem('lumen',JSON.stringify(records))}catch(e){}};
+function saveRecord(){
+  if(!last||!track)return;
+  const t=track.getSettings();
+  const set=fullyLocked()?'ISO '+Math.round(t.iso)+', 1/'+Math.round(10000/t.exposureTime)+', '+Math.round(t.colorTemperature||0)+'K':'незаключено';
+  const val=mode==='flicker'?'ивици '+(last.flicker*100).toFixed(1)+'%':'син '+(last.b*100).toFixed(1)+'%';
+  records.push({name:$('name').value.trim()||'лампа '+(records.length+1),kind:{paper:'лист',cd:'CD',flicker:'трептене'}[mode],val,set});
+  persist();renderRecords();
+}
+function renderRecords(){
+  const box=$('records');box.innerHTML='';if(!records.length)return;
+  const t=document.createElement('table');
+  [['Лампа','Резултат','Настройки'],...records.map(r=>[r.name,r.val+' ('+r.kind+')',r.set])].forEach((row,i)=>{
+    const tr=t.insertRow();row.forEach(v=>{const c=document.createElement(i?'td':'th');c.textContent=v;tr.append(c);});
+  });
+  const b=document.createElement('button');b.textContent='Изчисти записите';
+  b.onclick=()=>{records=[];persist();renderRecords();};
+  box.append(t,b);
+  if(new Set(records.filter(r=>r.kind!=='трептене').map(r=>r.set)).size>1){
+    const p=document.createElement('p');p.className='warn';p.textContent='Записите са с различни настройки — не ги сравнявай директно.';box.append(p);
+  }
+}
+
+/* ---------- събития ---------- */
+function setMode(m){
+  mode=m;frames=[];last=null;
+  document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
+  $('help').textContent=HELP[m];$('cdTools').hidden=m!=='cd';plot.style.display=m==='cd'?'block':'none';
+  $('result').textContent='—';
+}
+$('start').onclick=()=>startCamera();
+$('cams').onchange=e=>startCamera(e.target.value);
+$('lock').onclick=()=>setLock(!locked);
+$('modes').onclick=e=>{if(e.target.dataset.mode)setMode(e.target.dataset.mode)};
+$('rotate').onclick=()=>{cdVertical=!cdVertical;held=null};
+$('hold').onclick=()=>{held=curve?curve.map(a=>Float64Array.from(a)):null};
+$('save').onclick=saveRecord;
+overlay.onclick=e=>{const r=overlay.getBoundingClientRect();
+  cdPos=Math.min(0.95,Math.max(0.05,cdVertical?(e.clientX-r.left)/r.width:(e.clientY-r.top)/r.height));};
+setMode('paper');renderRecords();
+setInterval(tick,66);
+</script>
+</body>
+</html>
